@@ -1,0 +1,365 @@
+\documentclass[11pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage[authoryear,round]{natbib}
+\usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\captionsetup{font=small,labelfont=bf}
+
+\title{Choosing When to Manoeuvre: Cost-Based Alarm Thresholds\\
+for Satellite Collision Avoidance on ESA Conjunction Data}
+
+\author{Sumayathul Haire Shahul Hameed\\
+Faculty of Information Technology, Monash University Malaysia\\
+\texttt{ssha0398@student.monash.edu}}
+
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Satellite operators must decide, about two days before closest approach, whether to manoeuvre on the basis of conjunction data messages (CDMs). Machine learning work on the European Space Agency's public Collision Avoidance Challenge dataset has concentrated on forecasting the final collision risk, has found only small gains over a naive forecast that carries the latest risk forward, and has been scored with the $F_2$ measure, whose weighting of missed events is fixed by convention. We instead evaluate decision rules by expected operational cost, with the ratio $R$ between the cost of a missed high-risk event and the cost of a false alarm derived from published operator thresholds. On 8,057 eligible events (66 high risk), choosing the alarm threshold on the latest pre-deadline risk to minimise cost at $R=100$ lowered mean expected cost by 27\% relative to the conventional threshold of $10^{-6}$ across 20 stratified splits, and was cheaper in 18 of them, while a cost-sensitive classification tree did no better than the naive rule. The cost-optimal threshold moved from $-6.1$ to $-7.5$ to $-14.5$ ($\log_{10}$) as $R$ rose from 10 to 100 to 1000, and $F_2$ and expected cost ranked the rules in opposite orders. Because the release carries no dates, we recover event dates by matching the daily space-weather indices in each message to the CelesTrak record; a threshold chosen on 2015--2017 events reduced expected cost on 2018--2019 events by 45\%, with a bootstrap 95\% interval for the difference that lies just below zero. We also document placeholder covariance values and a circularity between the outcome label and the benchmark that affect how methods on this dataset should be evaluated.
+\end{abstract}
+
+\section{Introduction}
+
+When two objects in orbit are predicted to pass close to each other, the owner of an active satellite receives a sequence of conjunction data messages (CDMs), each updating the estimated probability of collision as tracking improves. Around two days before the time of closest approach (TCA), the operator has to decide whether to plan an avoidance manoeuvre. A manoeuvre that turns out to be unnecessary costs propellant, operator time and sometimes mission data; a collision that is not avoided can destroy the satellite and produce debris that threatens other objects in the same orbital region. The two errors therefore have very different costs, and the right decision depends on how different they are.
+
+The European Space Agency (ESA) made this problem accessible to the data science community by releasing a database of CDMs from its Space Debris Office through the Kelvins Collision Avoidance Challenge \citep{uriot2021data,uriot2022}. The challenge asked participants to forecast the final collision risk of each event from the messages available two days before TCA, and scored them with a combination of the $F_2$ measure and the mean squared error on high-risk events. Its central finding was that the naive forecast, which assumes the final risk will equal the latest risk available at the deadline, is very hard to beat: only 12 of 97 teams improved on it, and a later study of 50,500 gradient-boosting models found a mean gain in $F_2$ of about 1.3\% \citep{uriot2022}.
+
+This paper starts from that finding and asks a different question. If better forecasts of the risk add little, can better use of the forecast add more? An operator does not act on a risk value directly but on a rule, typically ``manoeuvre if the risk exceeds a threshold''. In the challenge, both the high-risk label and the decision threshold were set at $10^{-6}$, and $F_2$ fixed how much a missed event counts relative to a false alarm. Neither choice is derived from what the two errors cost an operator, and real operators use thresholds that differ by orders of magnitude: ESA missions in low Earth orbit react at $10^{-5}$ to $10^{-4}$ \citep{uriot2022}, while SpaceX reports manoeuvring at $3\times10^{-7}$ \citep{spacex2026}.
+
+We therefore frame collision avoidance on this dataset as a cost-sensitive decision problem. The contributions are as follows.
+\begin{enumerate}
+  \item \textbf{A cost-based evaluation tied to published practice.} Decision rules are scored by expected cost per event with a miss costing $R$ false alarms, and $R$ is derived from operators' published reaction thresholds rather than chosen arbitrarily. Under this evaluation, $F_2$ and expected cost rank the same rules in opposite orders.
+  \item \textbf{Evidence that the decision rule matters more than the model.} Tuning the threshold of the naive rule to $R$ beat both the conventional threshold and a cost-sensitive classification tree, across repeated stratified splits, while the tree did no better than the naive rule.
+  \item \textbf{A temporal test made possible by recovering dates.} The public release has no timestamps. We recover the date of most events by matching the space-weather indices recorded in each message to the CelesTrak daily record, and show that a threshold chosen on 2015--2017 events still lowered cost on 2018--2019 events.
+  \item \textbf{Data issues that affect evaluation.} We document placeholder covariance values of ten Earth radii that create artefacts in the risk distribution and hide real correlations, and quantify how the overlap between the outcome label and the benchmark inflates the benchmark's apparent recall on unfiltered data.
+\end{enumerate}
+
+The methods used are standard: cost-sensitive classification trees and threshold selection by expected cost. The contribution lies in applying them to this decision on operational data, grounding the costs in published thresholds, and testing the result over time. All results concern the high-risk label defined by the risk formula, not observed collisions, and rest on a small number of high-risk events; Section~\ref{sec:limitations} discusses both.
+
+\section{Related work}
+
+\paragraph{Machine learning on ESA's conjunction data.} \citet{uriot2022} describe the design and results of the Collision Avoidance Challenge. They define the latest risk prediction (LRP) baseline, a clipped naive forecast, and report that it was among the strongest entries. The winning team, after observing that most high-risk events missed by the naive forecast had a latest risk only slightly below $-6$, raised borderline events to the high-risk class in steps, a way of lowering the effective decision threshold to improve recall and hence $F_2$ \citep{uriot2022}. \citet{acciarini2021} developed Kessler, a library of probabilistic recurrent models that forecast the evolution of an event's CDMs with uncertainty estimates, and \citet{metz2020} forecast the positional uncertainties that enter the collision probability calculation. These studies seek better predictions of the risk; the threshold adjustment of the winning team was tuned to $F_2$ on the competition's test distribution. Our work differs in the criterion: the threshold is chosen to minimise expected cost at an operator-specific $R$, and the resulting ranking of rules is compared with the $F_2$ ranking.
+
+\paragraph{Decision procedures for collision avoidance.} Outside machine learning, the conjunction assessment literature treats the manoeuvre decision as a trade-off between false alarms and missed detections. \citet{carpenter2010} apply Wald's sequential probability ratio test to manoeuvre decisions, with thresholds set from target false alarm and missed detection rates, and \citet{carpenter2025} argue for inference on the miss distance because the collision probability can become small when uncertainty is large, giving false reassurance. These works establish the error trade-off on which this paper relies. Our contribution is empirical: we estimate, on operational CDMs, how the cost-minimising threshold moves with the cost ratio and whether it holds over time.
+
+\paragraph{Cost-sensitive learning.} When the costs of errors are unequal, the Bayes-optimal rule for a calibrated probability $p$ of the positive class is to predict positive when $p > 1/(1+R)$, where $R$ is the ratio of the cost of a false negative to that of a false positive \citep{elkan2001}. The latest risk in a CDM is a probability of collision, not a calibrated probability that the event will end with a final risk above $10^{-6}$, so this closed form does not apply directly, and we choose the threshold empirically. Classification trees \citep{breiman1984} can incorporate unequal costs through a loss matrix, as implemented in the \texttt{rpart} package \citep{rpart}.
+
+\section{Data}
+\label{sec:data}
+
+\subsection{The Collision Avoidance Challenge dataset}
+
+The dataset contains CDMs received by ESA's Space Debris Office between 2015 and 2019 \citep{uriot2021data}. The full database holds 15,321 events; 2,167 were held back as the competition test set, enriched with high-risk events, and the remaining 13,154 events were released as the training file used here \citep{uriot2022}. The competition test set is not used, because its enrichment means it does not reflect how often high-risk events occur. The training file has 162,634 messages and 103 variables, covering 19 missions. Each row is a message and each event, one close approach, receives a median of 13 messages, so the unit of analysis is the event. The variable \texttt{risk} is the $\log_{10}$ of the collision probability, and \texttt{time\_to\_tca} is the number of days before closest approach at which the message was issued. Figure~\ref{fig:event} shows the messages of one event that became high risk only after the decision deadline.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.85\linewidth]{figs/event.png}
+  \caption{Risk in successive CDMs for one event. The dashed line marks the decision deadline, two days before closest approach. The last message before the deadline reports a risk of about $10^{-18}$; two messages later the risk rises above $10^{-6}$.}
+  \label{fig:event}
+\end{figure}
+
+\subsection{Data quality}
+\label{sec:quality}
+
+Table~\ref{tab:quality} lists the data issues found and the decision taken for each.
+
+\paragraph{Risk floor.} The risk is recorded with a floor of $-30$. Of the 12,673 events whose final message carries a real uncertainty estimate (see below), 8,349 (65.9\%) end at the floor. These values are upper bounds rather than measurements, so rank-based statistics are used wherever the floor would distort a linear summary.
+
+\paragraph{Placeholder uncertainties.} The positional uncertainties of the approaching object (\texttt{c\_sigma\_*}) and of the operator's own satellite (\texttt{t\_sigma\_*}) reach $6.378\times10^{7}$\,m, ten Earth radii, identically on all three axes in 5,129 messages (2,652 for the approaching object and 2,486 for the operator's satellite). No real tracking error has this form, so we treat these as placeholders written when no usable estimate existed. The risk computed from them has a median of $-14.3$ and never exceeds $-6$. Of the 603 events with a final risk between $-14.5$ and $-13.5$, 400 end on a placeholder message, which produces a spurious spike in the distribution of final risk. The placeholders also hide relationships: above the floor, the Spearman correlation between final risk and Mahalanobis distance is $-0.024$ with placeholder events included and $-0.215$ with them removed. Events whose final message is a placeholder (481 events) are excluded from analyses of the outcome; messages before the deadline are kept as received, because they are the information an operator would have had.
+
+\paragraph{Missing values.} Fifty of the 103 variables have missing values. The radar cross-section of the approaching object, a proxy for its size, is missing in 32.5\% of messages. At the event level, 32.6\% of approaching objects are of unknown type, 34.1\% have no size estimate, and 32.5\% have neither, so the missingness is concentrated in the same events and is not random. Missing values are therefore not imputed; the trees handle them with surrogate splits.
+
+\paragraph{Object type.} Five categories are recorded. The category ``TBA'' (26 events) describes an object not yet identified and is merged with ``UNKNOWN''. After merging, 54.8\% of events involve debris, 32.6\% an object of unknown type, 11.3\% another payload and 1.3\% a rocket body.
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{Data issues and how they were handled.}
+  \label{tab:quality}
+  \begin{tabular}{@{}p{5.2cm}rp{7.4cm}@{}}
+    \toprule
+    Finding & Messages & Decision \\
+    \midrule
+    Risk at the $-30$ floor & 67,240 & Kept as an upper bound; rank-based statistics \\
+    Uncertainty of ten Earth radii on all three axes & 5,129 & Placeholder; events ending on one excluded from outcome analysis \\
+    Zero sunspot number & 57,999 & Real (a day without sunspots); kept \\
+    Zero geomagnetic index & 446 & Real (a quiet day); kept \\
+    Negative time to closest approach & 391 & Messages issued up to 3.6 hours after TCA; kept \\
+    Space-weather indices missing & 6,822 & Left missing \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{High-risk label, eligibility and circularity}
+\label{sec:label}
+
+Following the challenge, an event is high risk if its final risk exceeds $-6$. Among the 12,673 events with a real final risk, 365 (2.9\%, about 1 in 35) are high risk; 75 exceed $-5$ and only 13 exceed $-4$, too few to train or evaluate on, which is why the challenge used $-6$ \citep{uriot2022}.
+
+A fair test needs information available at the deadline and an outcome observed afterwards. We apply the challenge's eligibility rules \citep{uriot2022}: an event must have a first message at least two days before TCA and a last message within one day of TCA, and, following Section~\ref{sec:quality}, a final message that is not a placeholder. Table~\ref{tab:eligibility} shows the effect. The 8,057 eligible events contain 66 high-risk events, the same number the organisers report for the eligible high-risk events in the released training set \citep{uriot2022}.
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{Effect of the eligibility rules on the 13,154 released events.}
+  \label{tab:eligibility}
+  \begin{tabular}{@{}lr@{}}
+    \toprule
+    Group & Events \\
+    \midrule
+    No message at least two days before TCA & 1,212 \\
+    No message after the deadline & 3,050 \\
+    Last message between one and two days before TCA & 599 \\
+    Final message is a placeholder & 236 \\
+    \midrule
+    Eligible & 8,057 \\
+    \quad of which high risk & 66 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The rules matter because the label and the benchmark are the same quantity measured at two times. The label is the risk in the last message; the naive forecast is the risk in the last message before the deadline. When no message follows the deadline, the two coincide and the forecast is correct by construction. On all 11,568 events with a usable pre-deadline message and a real outcome (323 high risk), the naive rule at $-6$ catches 92.9\% of high-risk events; on the 8,057 eligible events it catches 71.2\%. Evaluation on unfiltered data would therefore overstate how hard the naive rule is to beat.
+
+\subsection{Recovering event dates from space weather}
+\label{sec:dates}
+
+The release gives no dates, and event identifiers carry no time order: across events, the Spearman correlation between event identifier and median solar flux is $-0.01$, although solar activity declined steadily over 2015--2019. Each message does, however, include four daily space-weather indices merged by ESA: the observed 10.7\,cm solar flux (F10), its 81-day mean (F3M), the sunspot number (SSN) and the daily geomagnetic index (AP). CelesTrak publishes the same indices for every day since 1957 \citep{kelso_sw}, so the sequence of readings across an event's messages acts as a fingerprint of when it occurred.
+
+We match each message to the published days, between 2013 and 2021, whose readings agree with it: F10 exactly after rounding, F3M within 1, SSN within 3 and AP within 2, because operational values are revised slightly after the fact. Each match implies a date of closest approach, the matched day plus the message's \texttt{time\_to\_tca} rounded to whole days. Each event takes the date supported by the largest number of its messages, allowing one day either side. Of the 13,154 events, 11,886 receive a date; the rest have no space-weather readings or no matching day.
+
+Two checks support the recovered dates. First, the search window was deliberately wider than the documented period, and 97.2\% of recovered dates fall within 2015--2019 (Figure~\ref{fig:dates}). Second, the agreement belongs to the recovered date: 72.3\% of messages agree with the record at the recovered date, against 5.7\% when each event's timeline is moved 30 days later, 3.1\% when it is moved a year later and 0.7\% when it is moved a year earlier. To our knowledge, the dataset has not previously been dated in this way.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.8\linewidth]{figs/dates.png}
+  \caption{Recovered dates of closest approach, in quarters. The shaded region is 2015--2019, the period ESA documents; the dashed line is the split used for the temporal test (1 January 2018).}
+  \label{fig:dates}
+\end{figure}
+
+\section{Methods}
+\label{sec:methods}
+
+\subsection{Features}
+
+For each eligible event, the messages received at least two days before TCA are summarised into 13 features: the latest risk ($r_{-2}$) and the maximum, mean and standard deviation of risk over those messages; the number of messages; the latest miss distance, relative speed and Mahalanobis distance; the latest along-track uncertainty of the approaching object and radial uncertainty of the operator's satellite; the type of the approaching object; and the latest F10 and AP indices. No feature uses information from after the deadline.
+
+\subsection{Cost model and the cost ratio}
+
+A decision rule assigns each event to ``act'' or ``do not act''. A false alarm costs 1 and a missed high-risk event costs $R$, so the expected cost per event of a rule on a set of $N$ events is
+\begin{equation}
+  C(R) = \frac{\mathrm{FP} + R\cdot\mathrm{FN}}{N},
+  \label{eq:cost}
+\end{equation}
+where FP and FN are the numbers of false alarms and missed high-risk events.
+
+No operator publishes $R$, but it can be estimated from the thresholds operators use. An operator who manoeuvres when the collision probability exceeds $P$ treats the expected loss from a collision at that probability as equal to the cost of one manoeuvre, so a collision is worth $1/P$ manoeuvres. A missed high-risk event is not a certain collision; with collision probability $p$, it is worth $p/P$ manoeuvres. Table~\ref{tab:R} applies this to the final collision probabilities of the 66 eligible high-risk events, summarised by their median and mean. SpaceX's threshold implies $R$ between about 18 and 182; ESA's thresholds imply $R$ of at most about 6, consistent with $10^{-6}$ being a notification rather than a reaction level for ESA \citep{uriot2022}. We use $R=100$ as the central case and $R=10$ and $R=1000$ to test sensitivity. The derivation assumes that a manoeuvre removes the risk, that published thresholds reflect operators' real costs, and that the labelled events' probabilities represent the risk at stake.
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{Cost ratio $R$ implied by published reaction thresholds, using the median and mean final collision probability of the 66 eligible high-risk events.}
+  \label{tab:R}
+  \begin{tabular}{@{}lccc@{}}
+    \toprule
+    Operator & Threshold $P$ & $R$ (median $p$) & $R$ (mean $p$) \\
+    \midrule
+    SpaceX \citep{spacex2026} & $3\times10^{-7}$ & 17.7 & 182 \\
+    ESA, cautious \citep{uriot2022} & $10^{-5}$ & 0.5 & 5.5 \\
+    ESA, standard \citep{uriot2022} & $10^{-4}$ & 0.1 & 0.5 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Decision rules}
+
+Four rules are compared.
+\begin{itemize}
+  \item \textbf{Benchmark.} Act if $r_{-2} > -6$, the naive forecast with the conventional threshold.
+  \item \textbf{Tuned threshold.} Act if $r_{-2} > t^*$, where $t^*$ minimises Equation~\eqref{eq:cost} on the training events over a grid from $-30$ to $-2$ in steps of 0.1.
+  \item \textbf{Plain tree.} A classification tree with Gini splitting and equal error costs, fitted with \texttt{rpart} \citep{rpart} in R \citep{rcore}.
+  \item \textbf{Cost-sensitive tree.} A classification tree with a loss matrix that charges $R$ for a missed high-risk event and 1 for a false alarm. Its complexity parameter is chosen by expected cost on an inner stratified split of the training data, from the values 0.01, 0.005, 0.002 and 0.001.
+\end{itemize}
+The benchmark is one of the thresholds the tuned rule searches, so the tuned rule cannot do worse on its training data; the evidence must come from held-out events.
+
+\subsection{Evaluation}
+
+Three protocols are used, all at the level of events.
+\begin{enumerate}
+  \item \textbf{Single stratified split.} High-risk and other events are each divided 70/30, giving 5,640 training events (46 high risk) and 2,417 test events (20 high risk).
+  \item \textbf{Repeated stratified splits.} Because one missed event changes test recall by five percentage points, the split is repeated 20 times at $R=100$. Each time every model is refitted and every threshold re-chosen on the training part only. The splits are drawn without replacement and reuse the same 66 high-risk events, so they are not independent tests.
+  \item \textbf{Temporal hold-out.} Using the recovered dates, rules are fitted and tuned on events dated 2015--2017 (3,862 events, 27 high risk) and evaluated on events dated 2018--2019 (3,677 events, 35 high risk). Events without a date, or with equal support in both periods, are excluded. Uncertainty is estimated with 2,000 bootstrap resamples of the 2018--2019 events.
+\end{enumerate}
+For comparison with the challenge, we also report precision, recall and $F_2$. In terms of counts, $F_2 = 5\mathrm{TP}/(5\mathrm{TP} + 4\mathrm{FN} + \mathrm{FP})$, so its weighting of misses relative to false alarms is fixed and does not depend on any operator's costs.
+
+\section{Results}
+\label{sec:results}
+
+\subsection{What the data say about risk}
+
+The final risk is linked mainly to how well the approaching object is tracked. Among events with a real outcome, the Spearman correlation between final risk and the approaching object's along-track uncertainty is 0.705, against a Pearson correlation of 0.092 that is distorted by the floor. Events at the floor and above it pass at similar median miss distances (14.9\,km and 12.5\,km), but the median uncertainty of the approaching object is 273\,m for floored events and 15,650\,m for the rest, about 57 times larger.
+
+A logistic regression of the high-risk label on all factors together (12,185 events, 343 high risk) separates factors that matter from factors that only travel with them (Figure~\ref{fig:odds}). A tenfold increase in miss distance multiplies the odds of a high-risk outcome by 0.19 (95\% CI 0.16--0.23), and a tenfold increase in the approaching object's uncertainty multiplies them by 2.68 (2.40--2.99). Taken alone, objects of unknown type appear riskier than debris (odds ratio 1.29) and payloads safer (0.26), and a chi-squared test with a simulated $p$-value confirms an association between type and outcome ($\chi^2 = 33.96$, $p < 0.001$). With distance and uncertainty held fixed, neither type effect is distinguishable from 1 (0.93, 95\% CI 0.73--1.18; and 0.82, 0.39--1.72). Unknown objects are riskier because they are tracked less precisely, not because of what they are. Solar activity has no direct effect (odds ratio 1.00 per 10 units of F10), although the approaching object's median uncertainty rises from 5,405\,m in the lowest quartile of F10 to 8,476\,m in the highest, so its influence runs through uncertainty. Because the risk is computed from distance and uncertainty, these associations are partly built in; the informative result is which factors do not survive adjustment.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.8\linewidth]{figs/oddsratio.png}
+  \caption{Odds ratios for a high-risk outcome. Hollow points: each factor alone. Filled points and bars: all factors together, with 95\% intervals. Log scale; 1 means no effect.}
+  \label{fig:odds}
+\end{figure}
+
+\subsection{Accuracy is the wrong objective}
+
+On the single test split, the plain tree is 98.9\% accurate but identifies only 1 of the 20 high-risk events. Pricing misses changes its behaviour: the cost-sensitive tree misses 9, 4 and 3 high-risk events at $R=10$, 100 and 1000, while its false alarms rise from 52 to 161 to 236. Its variable importance is dominated by the latest and the mean pre-deadline risk, the information the benchmark already uses.
+
+\subsection{The cost-optimal threshold depends on the cost ratio}
+
+On the training events, the threshold that minimises expected cost is $-6.1$ at $R=10$, $-7.5$ at $R=100$ and $-14.5$ at $R=1000$ (Figure~\ref{fig:sweep}). At $R=10$ the optimum is almost the conventional threshold; at higher $R$ it is worth acting on lower risks. At $R=1000$ the cost curve is nearly flat between about $-14$ and $-8$, and the optimum falls on the cluster of placeholder risks near $-14$, so the exact value reflects a limit of the data rather than advice to operators.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figs/sweep.png}
+  \caption{Expected cost per training event when acting on $r_{-2}$ above each threshold, for three cost ratios. Dashed line: the conventional $-6$. Dot: the cost-minimising threshold.}
+  \label{fig:sweep}
+\end{figure}
+
+Table~\ref{tab:test} reports the four rules on the held-out test events. The tuned threshold ties the benchmark at $R=10$ and is cheapest at $R=100$ and $R=1000$. At $R=100$ it catches 17 of 20 high-risk events against 14 for the benchmark, at the price of 216 false alarms against 81.
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{Expected cost per event on the single held-out test split (2,417 events, 20 high risk). Lower is better.}
+  \label{tab:test}
+  \begin{tabular}{@{}rcrrrr@{}}
+    \toprule
+    $R$ & Tuned $t^*$ & Plain tree & Cost-sensitive tree & Benchmark & Tuned threshold \\
+    \midrule
+    10   & $-6.1$  & 0.082 & 0.059 & 0.058 & \textbf{0.058} \\
+    100  & $-7.5$  & 0.789 & 0.232 & 0.282 & \textbf{0.213} \\
+    1000 & $-14.5$ & 7.86  & 1.34  & 2.52  & \textbf{1.10} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{\texorpdfstring{$F_2$}{F2} and expected cost disagree}
+
+Table~\ref{tab:metrics} compares the rules at $R=100$ on the measures used in the challenge. By $F_2$ the benchmark is best (0.400 against 0.272 for the tuned threshold); by expected cost the tuned threshold is best (0.213 against 0.282). The tuned rule has higher recall (0.85 against 0.70) and lower precision (0.073 against 0.147). Which rule appears best therefore depends on how misses are weighted, and a weighting fixed by convention can recommend a rule that is more expensive for an operator with $R=100$.
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{Classification measures and expected cost at $R=100$ on the single test split.}
+  \label{tab:metrics}
+  \begin{tabular}{@{}lrrrrrr@{}}
+    \toprule
+    Rule & False alarms & Missed & Precision & Recall & $F_2$ & Cost \\
+    \midrule
+    Plain tree          & 7   & 19 & 0.125 & 0.05 & 0.057 & 0.789 \\
+    Cost-sensitive tree & 161 & 4  & 0.090 & 0.80 & 0.311 & 0.232 \\
+    Benchmark ($-6$)    & 81  & 6  & 0.147 & 0.70 & \textbf{0.400} & 0.282 \\
+    Tuned threshold     & 216 & 3  & 0.073 & 0.85 & 0.272 & \textbf{0.213} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Repeated splits}
+
+Across 20 repeated stratified splits at $R=100$ (Figure~\ref{fig:resample}, Table~\ref{tab:resample}), the tuned threshold has the lowest mean expected cost, 0.200 against 0.272 for the benchmark, a reduction of 27\%. It is cheaper than the benchmark in 18 of 20 splits and cheaper than the cost-sensitive tree in 18. The cost-sensitive tree (mean 0.276) beats the benchmark in only 10 of 20 splits; the difference between them is small relative to the variation between splits, so they cannot be distinguished. The plain tree is far worse (0.749).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.8\linewidth]{figs/resample.png}
+  \caption{Expected cost per event over 20 repeated stratified splits at $R=100$. Lower is better.}
+  \label{fig:resample}
+\end{figure}
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{Expected cost over 20 repeated stratified splits at $R=100$.}
+  \label{tab:resample}
+  \begin{tabular}{@{}lrrrrr@{}}
+    \toprule
+    Rule & Mean & Median & Min & Max & Splits cheaper than benchmark \\
+    \midrule
+    Tuned threshold     & \textbf{0.200} & 0.210 & 0.091 & 0.297 & 18 / 20 \\
+    Benchmark ($-6$)    & 0.272 & 0.279 & 0.155 & 0.408 & -- \\
+    Cost-sensitive tree & 0.276 & 0.252 & 0.149 & 0.479 & 10 / 20 \\
+    Plain tree          & 0.749 & 0.747 & 0.663 & 0.830 & 0 / 20 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Does the threshold hold over time?}
+
+Rules fitted and tuned on 2015--2017 events and applied to 2018--2019 events give the results in Table~\ref{tab:temporal} and Figure~\ref{fig:temporal}. At $R=100$, the threshold chosen on the earlier period ($-7.5$) is close to the one that would have been best for the later period itself ($-7.3$). Applied to 2018--2019, it lowers expected cost by 45\% relative to the benchmark (0.164 against 0.301). Over 2,000 bootstrap resamples of the later events, the tuned rule is cheaper in 98\%, and the 95\% interval for the difference in cost (tuned minus benchmark) is $-0.292$ to $-0.003$, with a median of $-0.136$. The upper end of this interval is close to zero, so the evidence is consistent with a real gain but not with a precise estimate of its size. At $R=10$ the two rules cost about the same (0.060 against 0.056). The cost-sensitive tree transfers less well, costing 0.330 at $R=100$, more than the benchmark.
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{Temporal hold-out: rules chosen on 2015--2017 events, evaluated on 2018--2019 events (3,677 events, 35 high risk). The last column shows the threshold that would have been optimal on the later events, for reference only.}
+  \label{tab:temporal}
+  \begin{tabular}{@{}rrrrrr@{}}
+    \toprule
+    $R$ & $t^*$ (2015--2017) & Benchmark & Cost-sensitive tree & Tuned threshold & Best $t$ (2018--2019) \\
+    \midrule
+    10   & $-5.7$  & \textbf{0.056} & 0.092 & 0.060 & $-6.2$ \\
+    100  & $-7.5$  & 0.301 & 0.330 & \textbf{0.164} & $-7.3$ \\
+    1000 & $-16.4$ & 2.75  & 2.51  & \textbf{0.56}  & $-18.4$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figs/temporal.png}
+  \caption{Expected cost per event on 2018--2019 events for rules chosen on 2015--2017 events. Each panel has its own scale.}
+  \label{fig:temporal}
+\end{figure}
+
+\section{Discussion}
+
+The results support a simple conclusion: on this data, how the decision is set matters more than how the risk is predicted. A threshold on the latest pre-deadline risk, chosen to match the operator's cost ratio, was cheaper than the conventional threshold on held-out events, across repeated splits and in later years. A cost-sensitive tree given 13 features did not improve on the naive rule, which is consistent with the challenge's finding that the latest risk carries most of the available signal \citep{uriot2022}: the tree relied mainly on the same quantity.
+
+For an operator, the practical consequence is that the threshold should be set from the operator's own cost of a miss rather than inherited. At $R=100$ the tuned rule acts when the latest risk before the deadline exceeds about $10^{-7.5}$ and on the single test split accepts about 13 false alarms for each high-risk event caught. Whether that trade is worthwhile depends entirely on $R$; at $R=10$ the conventional threshold is already close to optimal. Because the threshold chosen on 2015--2017 was close to the one that would have been best for 2018--2019, it does not appear to need frequent re-estimation, but it should be revisited when an operator's costs change. The regression results suggest a separate lever: since risk is driven by the uncertainty of the approaching object, better tracking would move more events out of the uncertain zone than further modelling.
+
+The disagreement between $F_2$ and expected cost has a methodological implication for work on this dataset. A fixed $F_2$ encodes one particular weighting of misses, and the threshold adjustments that improved $F_2$ in the challenge \citep{uriot2022} optimised that weighting rather than any operator's. Reporting results as a function of $R$, or at least at several values of $R$, would make comparisons between methods more relevant to deployment.
+
+\section{Limitations}
+\label{sec:limitations}
+
+\begin{itemize}
+  \item \textbf{The label is not a collision.} The high-risk label is the output of the same risk formula that produces the benchmark's input, and no collision occurs in the data. The study measures how well that formula's later output can be anticipated, not how often satellites collide. The eligibility rules reduce but do not remove this circularity.
+  \item \textbf{Few high-risk events.} Only 66 eligible high-risk events are available, 20 in each test split and 35 in the later period. The repeated splits reuse the same events, and the bootstrap interval for the temporal result has an upper limit close to zero.
+  \item \textbf{The cost ratio is estimated.} $R$ is derived from published thresholds under simplifying assumptions. Results at $R=1000$ are further affected by placeholder risk values near $-14$ and should not be read as operational advice.
+  \item \textbf{Dates are inferred.} Recovered dates rest on matching space-weather indices. Two checks support them, but a small share may be wrong, and undated events are excluded from the temporal test.
+  \item \textbf{One operator, one rule family.} The data come from ESA missions between 2015 and 2019, and only thresholds on a single feature and classification trees were compared. Other operators, orbits or model classes may behave differently.
+\end{itemize}
+
+\section{Conclusion}
+
+Framing satellite collision avoidance on ESA's conjunction data as a cost-sensitive decision rather than a forecasting problem changes which methods look best. With the cost of a miss tied to published operator thresholds, choosing the alarm threshold on the latest pre-deadline risk lowered expected cost relative to the conventional threshold on held-out events, across repeated splits and on later years recovered from space-weather records, while a more complex model did not help. The cost-optimal threshold depends on the cost ratio, so no single threshold suits every operator, and a fixed $F_2$ can favour a rule that is more expensive in operational terms. Further work should test these findings on other operators' data, with costs supplied by operators, and with outcome labels less tied to the benchmark.
+
+\section*{Data and code availability}
+
+The CDM dataset is available from Zenodo under a CC BY 4.0 licence \citep{uriot2021data}; the space-weather record is available from CelesTrak \citep{kelso_sw}. The R code that reproduces all results, the knitted record of the run reported here, and a copy of the dataset are available at \url{https://github.com/sumaya-8403/cost-based-collision-avoidance}.
+
+\section*{Acknowledgements}
+
+This work began as coursework for FIT5145 Foundations of Data Science at Monash University Malaysia. The author used Anthropic's Claude to assist with drafting and editing the manuscript and parts of the analysis code; the author reviewed all text, code and results and takes full responsibility for the content.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
